@@ -3,6 +3,10 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
+/// <summary>
+/// The sole owner of mouse interaction for cards. It distinguishes click, double-click,
+/// drag, valid drop, and invalid-drop restoration without changing the game model itself.
+/// </summary>
 public class CardInputHandler : MonoBehaviour
 {
     private const float DragThresholdPixels = 10f;
@@ -27,6 +31,7 @@ public class CardInputHandler : MonoBehaviour
     private bool isBouncing;
     private bool bounceOwnsInputLock;
 
+    /// <summary>Exact visual state captured before a stack is lifted for dragging.</summary>
     private sealed class DragSnapshot
     {
         public GameObject CardObject;
@@ -36,11 +41,13 @@ public class CardInputHandler : MonoBehaviour
         public Vector3 OffsetFromBase;
     }
 
+    /// <summary>Caches the scene camera used to convert pointer coordinates to board coordinates.</summary>
     void Awake()
     {
         mainCamera = Camera.main;
     }
 
+    /// <summary>Restores an in-flight drag and releases a lock if the handler is disabled mid-animation.</summary>
     void OnDisable()
     {
         if (isDragging || isBouncing)
@@ -57,6 +64,9 @@ public class CardInputHandler : MonoBehaviour
         ResetInteractionState();
     }
 
+    /// <summary>
+    /// PlayerInput event entry point. A performed event begins a press and a canceled event resolves release.
+    /// </summary>
     public void OnClick(InputAction.CallbackContext context)
     {
         if (context.performed)
@@ -69,6 +79,7 @@ public class CardInputHandler : MonoBehaviour
         }
     }
 
+    /// <summary>Starts a drag only while the button remains pressed, then follows the pointer each frame.</summary>
     void Update()
     {
         if (!pointerIsDown || selectedCard == null || isBouncing || Mouse.current == null)
@@ -97,6 +108,7 @@ public class CardInputHandler : MonoBehaviour
         }
     }
 
+    /// <summary>Captures the topmost eligible face-up card under the pressed pointer.</summary>
     private void BeginPointerInteraction()
     {
         if (gameManager == null || gameManager.IsInputLocked || isBouncing || Mouse.current == null)
@@ -116,6 +128,7 @@ public class CardInputHandler : MonoBehaviour
         isDragging = false;
     }
 
+    /// <summary>Resolves a release as a drop, bounce-back, or click without leaving stale selection state.</summary>
     private void EndPointerInteraction()
     {
         if (!pointerIsDown)
@@ -157,6 +170,7 @@ public class CardInputHandler : MonoBehaviour
         ResetInteractionState();
     }
 
+    /// <summary>Validates and snapshots the selected tableau tail before raising it above the board.</summary>
     private void BeginDrag(Vector2 pointerPosition)
     {
         if (gameManager.IsInputLocked)
@@ -198,6 +212,7 @@ public class CardInputHandler : MonoBehaviour
         isDragging = true;
     }
 
+    /// <summary>Keeps the dragged stack's original relative offsets while following the pointer.</summary>
     private void UpdateDraggedCardPositions(Vector2 pointerPosition)
     {
         Vector3 pointerWorldPosition = ScreenToWorldPoint(pointerPosition);
@@ -210,6 +225,7 @@ public class CardInputHandler : MonoBehaviour
         }
     }
 
+    /// <summary>Checks drop targets in Solitaire priority order: foundation, empty tableau, then tableau card.</summary>
     private bool TryResolveDrop(Vector3 pointerWorldPosition)
     {
         Collider2D[] hits = Physics2D.OverlapPointAll(pointerWorldPosition);
@@ -243,6 +259,7 @@ public class CardInputHandler : MonoBehaviour
         return targetCard != null && gameManager.MoveStackToTableau(draggedStack, targetCard);
     }
 
+    /// <summary>Returns the highest rendered valid tableau target among colliders under the pointer.</summary>
     private Card FindBestTableauTarget(Collider2D[] hits)
     {
         Card bestTarget = null;
@@ -269,6 +286,7 @@ public class CardInputHandler : MonoBehaviour
         return bestTarget;
     }
 
+    /// <summary>Applies the descending, alternating-colour rule for a tableau destination.</summary>
     private static bool CanPlaceOnTableau(Card movingCard, Card targetCard)
     {
         if (!movingCard.isFaceUp || !targetCard.isFaceUp)
@@ -281,6 +299,7 @@ public class CardInputHandler : MonoBehaviour
         return movingCardIsRed != targetCardIsRed && movingCard.value == targetCard.value - 1;
     }
 
+    /// <summary>Turns two quick releases on the same card into one predictable auto-move attempt.</summary>
     private void HandleClickRelease(Card card)
     {
         float currentTime = Time.unscaledTime;
@@ -299,6 +318,7 @@ public class CardInputHandler : MonoBehaviour
         lastClickTime = currentTime;
     }
 
+    /// <summary>Animates an invalid stack back to its exact captured state while input is locked.</summary>
     private IEnumerator BounceBackStackCoroutine()
     {
         isDragging = false;
@@ -334,6 +354,7 @@ public class CardInputHandler : MonoBehaviour
         ResetInteractionState();
     }
 
+    /// <summary>Restores every dragged card's original position, rotation, and sorting order.</summary>
     private void RestoreDragSnapshots()
     {
         foreach (DragSnapshot snapshot in dragSnapshots)
@@ -349,6 +370,7 @@ public class CardInputHandler : MonoBehaviour
         }
     }
 
+    /// <summary>Chooses the face-up card with the highest sorting order at a board position.</summary>
     private Card FindTopmostFaceUpCard(Vector3 worldPosition)
     {
         Card topCard = null;
@@ -373,6 +395,7 @@ public class CardInputHandler : MonoBehaviour
         return topCard;
     }
 
+    /// <summary>Maps screen pixels to the board's z=0 plane.</summary>
     private Vector3 ScreenToWorldPoint(Vector2 screenPosition)
     {
         float distanceFromCamera = -mainCamera.transform.position.z;
@@ -382,6 +405,7 @@ public class CardInputHandler : MonoBehaviour
         return worldPosition;
     }
 
+    /// <summary>Reads the numeric suffix from names such as TableauPile_3 or FoundationPile_1.</summary>
     private static bool TryGetPileIndex(string objectName, out int pileIndex)
     {
         pileIndex = -1;
@@ -390,11 +414,13 @@ public class CardInputHandler : MonoBehaviour
                int.TryParse(objectName.Substring(separatorIndex + 1), out pileIndex);
     }
 
+    /// <summary>Clears temporary pointer state after an auto-move or other externally completed move.</summary>
     public void ClearSelection()
     {
         ResetInteractionState();
     }
 
+    /// <summary>Returns the handler to an idle state without altering the card model.</summary>
     private void ResetInteractionState()
     {
         selectedCard = null;

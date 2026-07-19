@@ -3,6 +3,11 @@ using System.Collections.Generic;
 using System.Collections; // Required for Coroutines
 using UnityEngine;
 
+/// <summary>
+/// Coordinates the current Solitaire board: deck creation, initial dealing, move execution,
+/// board-model updates, and temporary input locks while cards animate.
+/// Stock/waste, undo, hints, and broader UI work are intentionally scheduled for later phases.
+/// </summary>
 public class GameManager : MonoBehaviour
 {
     public CardInputHandler cardInputHandler;// Reference to the CardInputHandler script   
@@ -30,6 +35,7 @@ public class GameManager : MonoBehaviour
 
     public bool IsInputLocked => inputLockCount > 0;
 
+    /// <summary>Initializes the in-memory piles, creates and shuffles a deck, then begins the initial deal.</summary>
     void Start()
     {
         for (int i = 0; i < 7; i++)
@@ -46,11 +52,13 @@ public class GameManager : MonoBehaviour
         StartCoroutine(DealCards()); // Start the coroutine here
     }
 
+    /// <summary>Loads the card-front sprites that are ordered by suit and rank in the sprite sheet.</summary>
     void LoadCardFaces()
     {
         cardFaceSprites = Resources.LoadAll<Sprite>("Sprites/CardSpriteSheet");
     }
 
+    /// <summary>Maps a suit/rank pair to its corresponding sprite-sheet entry.</summary>
     Sprite GetCardFaceSprite(string suit, int value)
     {
         int suitIndex = Array.IndexOf(suits, suit);
@@ -64,6 +72,7 @@ public class GameManager : MonoBehaviour
         return null;
     }
 
+    /// <summary>Instantiates all 52 face-down cards and stores them in the temporary deck list.</summary>
     void CreateDeck()
     {
         for (int s = 0; s < suits.Length; s++)
@@ -82,6 +91,7 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    /// <summary>Shuffles the temporary deck with Fisher-Yates and transfers it to the LIFO stock model.</summary>
     void ShuffleDeck()
     {
         for (int i = deck.Count - 1; i > 0; i--)
@@ -99,6 +109,10 @@ public class GameManager : MonoBehaviour
         deck.Clear();
     }
 
+    /// <summary>
+    /// Deals the seven tableau columns, reveals each column's top card, and locks input until
+    /// the opening animation is complete.
+    /// </summary>
     public IEnumerator DealCards()
     {
         AcquireInputLock();
@@ -164,28 +178,32 @@ public class GameManager : MonoBehaviour
         ReleaseInputLock();
     }
 
+    /// <summary>Prevents new card interactions; locks are reference-counted for nested animations.</summary>
     public void AcquireInputLock()
     {
         inputLockCount++;
     }
 
+    /// <summary>Releases one interaction lock without allowing the counter to become negative.</summary>
     public void ReleaseInputLock()
     {
         inputLockCount = Mathf.Max(0, inputLockCount - 1);
     }
 
+    /// <summary>Returns the highest normal board sorting order currently recorded.</summary>
     public int GetHighestSortingOrder()
     {
         return highestSortingOrder;
     }
 
+    /// <summary>Updates the highest normal board sorting order after a card move.</summary>
     public void SetHighestSortingOrder(int newOrder)
     {
         highestSortingOrder = newOrder;
 
     }
 
-    // Coroutine to handle the smooth movement of a single card
+    /// <summary>Animates one card to a board position during the initial deal.</summary>
     private IEnumerator MoveCard(GameObject card, Vector3 targetPosition, float speed)
     {
         while (card.transform.position != targetPosition)
@@ -195,7 +213,10 @@ public class GameManager : MonoBehaviour
         }
     }
 
-    // New method to handle a valid card drop
+    /// <summary>
+    /// Legacy single-card tableau helper retained for scene/API compatibility.
+    /// The active drag flow uses <see cref="MoveStackToTableau"/> so it can validate and move full stacks.
+    /// </summary>
     public void MoveCardToTableau(Card movedCard, Card targetCard)
     {
         int targetPileIndex = -1;
@@ -250,6 +271,10 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    /// <summary>
+    /// Executes a validated tableau-to-tableau stack move, updates the visual stack, and exposes
+    /// the newly uncovered source card when necessary.
+    /// </summary>
     public bool MoveStackToTableau(List<GameObject> stack, Card targetCard)
     {
         if (!IsValidMovableStack(stack) || targetCard == null || !targetCard.isFaceUp)
@@ -332,6 +357,7 @@ public class GameManager : MonoBehaviour
         return false;
     }
 
+    /// <summary>Confirms that a proposed stack is the exact contiguous tail of its source tableau pile.</summary>
     private static bool StackMatchesTableauTail(
         List<GameObject> tableauPile,
         int startIndex,
@@ -353,6 +379,10 @@ public class GameManager : MonoBehaviour
         return true;
     }
 
+    /// <summary>
+    /// Returns the validated face-up tableau stack starting at <paramref name="selectedCard"/>;
+    /// returns an empty list when the card cannot begin a legal move.
+    /// </summary>
     public List<GameObject> GetStackFromCard(Card selectedCard)
     {
         if (selectedCard == null || !selectedCard.isFaceUp || selectedCard.IsAnimating)
@@ -372,6 +402,7 @@ public class GameManager : MonoBehaviour
         return new List<GameObject>();
     }
 
+    /// <summary>Returns whether a card is the exposed top card of any tableau pile.</summary>
     public bool IsTopTableauCard(Card card)
     {
         if (card == null)
@@ -390,6 +421,7 @@ public class GameManager : MonoBehaviour
         return false;
     }
 
+    /// <summary>Validates that every card is face up and the stack descends in alternating colours.</summary>
     private bool IsValidMovableStack(List<GameObject> stack)
     {
         if (stack == null || stack.Count == 0)
@@ -422,6 +454,7 @@ public class GameManager : MonoBehaviour
         return true;
     }
 
+    /// <summary>Rebuilds the cached sorting-order maximum after a move that reorders a pile.</summary>
     public void RecalculateHighestSortingOrder()
     {
         int maxOrder = 0;
@@ -437,6 +470,7 @@ public class GameManager : MonoBehaviour
         highestSortingOrder = maxOrder;
     }
 
+    /// <summary>Attempts the predictable double-click action: foundation first, then another tableau pile.</summary>
     public void HandleCardDoubleClick(Card card)
     {
         if (IsInputLocked || card == null || !card.isFaceUp || card.IsAnimating)
@@ -455,8 +489,7 @@ public class GameManager : MonoBehaviour
         // If neither, do nothing (or play error sound)
     }
 
-    // In GameManager.cs, replace the old methods with these
-
+    /// <summary>Moves a top tableau card to a compatible foundation when possible.</summary>
     private bool TryMoveToFoundation(Card card)
     {
         // A card can only move to a foundation if it's the top card of its tableau pile
@@ -505,6 +538,7 @@ public class GameManager : MonoBehaviour
         return false;
     }
 
+    /// <summary>Commits a tableau-to-foundation move and refreshes the exposed source state.</summary>
     private void MoveCardToFoundation(Card card, int fromTableauPile, int toFoundationPile)
     {
         // Get the correct foundation transform
@@ -526,6 +560,10 @@ public class GameManager : MonoBehaviour
         cardInputHandler.ClearSelection(); // Reset the drag state!
     }
 
+    /// <summary>
+    /// Finds a legal tableau destination for a double-clicked stack. Its move execution will be
+    /// consolidated with the drag path during the later rules-cleanup phase.
+    /// </summary>
     private bool TryMoveToTableau(Card card)
     {
         // Find the pile and index of the selected card
@@ -616,7 +654,7 @@ public class GameManager : MonoBehaviour
         return false;
     }
 
-    // It's good practice to put repeated logic into a helper method.
+    /// <summary>Starts a flip for the new top card of a tableau pile when that card is face down.</summary>
     private void FlipExposedCard(int pileIndex)
     {
         // Check if there's a card left in the pile to expose
@@ -632,12 +670,14 @@ public class GameManager : MonoBehaviour
         }
     }
 
+    /// <summary>Keeps input locked for the entire exposed-card flip animation.</summary>
     private IEnumerator FlipExposedCardRoutine(Card card)
     {
         AcquireInputLock();
         yield return card.FlipCardRoutine(cardBackSprite);
         ReleaseInputLock();
     }
+    /// <summary>Rebuilds the legacy top-card cache from the authoritative tableau pile lists.</summary>
     private void UpdateTopCards()
     {
         topCards.Clear();
@@ -650,8 +690,9 @@ public class GameManager : MonoBehaviour
         }
     }
 
-    // Add this new method to GameManager.cs
-
+    /// <summary>
+    /// Validates and commits a drag from the exposed top tableau card to the selected foundation.
+    /// </summary>
     public bool TryMoveToFoundationByDrag(Card draggedCard, int foundationIndex)
     {
         if (draggedCard == null || !draggedCard.isFaceUp || draggedCard.IsAnimating ||
@@ -716,8 +757,11 @@ public class GameManager : MonoBehaviour
         return false;
     }
     
+    /// <summary>
+    /// Moves a validated King-led tableau stack to an empty tableau anchor and exposes the source if needed.
+    /// </summary>
     public bool TryMoveStackToEmptyTableau(List<GameObject> stack, int targetPileIndex)
-{
+    {
     if (!IsValidMovableStack(stack) || stack[0].GetComponent<Card>().value != 13 ||
         targetPileIndex < 0 || targetPileIndex >= tableauPiles.Length ||
         tableauPiles[targetPileIndex].Count != 0)
