@@ -1,0 +1,57 @@
+* text=auto eol=lf
+
+*.cs text diff=csharp
+*.shader text
+*.cginc text
+*.hlsl text
+*.compute text
+*.asmdef text
+*.asmref text
+*.json text
+*.md text
+*.txt text
+*.xml text
+*.yaml text
+*.yml text
+*.inputactions text
+
+# Unity YAML assets should remain mergeable text.
+*.anim text
+*.asset text
+*.controller text
+*.mat text
+*.meta text
+*.overrideController text
+*.physicMaterial text
+*.physicsMaterial2D text
+*.playable text
+*.prefab text
+*.preset text
+*.scenetemplate text
+*.unity text
+
+# Binary art, audio, font, archive, and office assets.
+*.ai binary
+*.aif binary
+*.aiff binary
+*.bmp binary
+*.doc binary
+*.docx binary
+*.exr binary
+*.fbx binary
+*.gif binary
+*.jpeg binary
+*.jpg binary
+*.mp3 binary
+*.mp4 binary
+*.ogg binary
+*.otf binary
+*.pdf binary
+*.png binary
+*.psb binary
+*.psd binary
+*.tif binary
+*.tiff binary
+*.ttf binary
+*.wav binary
+*.zip binary
