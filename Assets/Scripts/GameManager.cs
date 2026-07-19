@@ -26,6 +26,9 @@ public class GameManager : MonoBehaviour
     private List<GameObject>[] foundationPiles = new List<GameObject>[4];
 
     private int highestSortingOrder = 0;
+    private int inputLockCount;
+
+    public bool IsInputLocked => inputLockCount > 0;
 
     void Start()
     {
@@ -98,6 +101,7 @@ public class GameManager : MonoBehaviour
 
     public IEnumerator DealCards()
     {
+        AcquireInputLock();
         float cardSpeed = 100f; // Adjust this value to change the speed
         float dealDelay = 0.05f; // Delay between dealing each card
                                  // Inside the loops, set sortingOrder based on a counter
@@ -155,8 +159,19 @@ public class GameManager : MonoBehaviour
         {
             Card cardScript = card.GetComponent<Card>();
             yield return new WaitForSeconds(flipDelay);
-            cardScript.FlipCard(cardBackSprite); // Call the FlipCard method directly
+            yield return cardScript.FlipCardRoutine(cardBackSprite);
         }
+        ReleaseInputLock();
+    }
+
+    public void AcquireInputLock()
+    {
+        inputLockCount++;
+    }
+
+    public void ReleaseInputLock()
+    {
+        inputLockCount = Mathf.Max(0, inputLockCount - 1);
     }
 
     public int GetHighestSortingOrder()
@@ -226,17 +241,22 @@ public class GameManager : MonoBehaviour
                 GameObject cardBelow = tableauPiles[originalPileIndex][tableauPiles[originalPileIndex].Count - 1];
                 Card cardBelowScript = cardBelow.GetComponent<Card>();
 
-                // Flip the card below if it's currently face down
+                // Flip the card below if it's currently face down.
                 if (!cardBelowScript.isFaceUp)
                 {
-                    cardBelowScript.FlipCard(cardBackSprite);
+                    FlipExposedCard(originalPileIndex);
                 }
             }
         }
     }
 
-    public void MoveStackToTableau(List<GameObject> stack, Card targetCard)
+    public bool MoveStackToTableau(List<GameObject> stack, Card targetCard)
     {
+        if (!IsValidMovableStack(stack) || targetCard == null || !targetCard.isFaceUp)
+        {
+            return false;
+        }
+
         int targetPileIndex = -1;
         int originalPileIndex = -1;
 
@@ -249,10 +269,27 @@ public class GameManager : MonoBehaviour
                 originalPileIndex = i;
         }
 
-        if (targetPileIndex != -1 && originalPileIndex != -1)
+        if (targetPileIndex != -1 && originalPileIndex != -1 &&
+            targetPileIndex != originalPileIndex &&
+            tableauPiles[targetPileIndex].Count > 0 &&
+            tableauPiles[targetPileIndex][tableauPiles[targetPileIndex].Count - 1] == targetCard.gameObject)
         {
+            bool movingCardIsRed = stack[0].GetComponent<Card>().suit == "H" ||
+                                   stack[0].GetComponent<Card>().suit == "D";
+            bool targetCardIsRed = targetCard.suit == "H" || targetCard.suit == "D";
+            if (movingCardIsRed == targetCardIsRed ||
+                stack[0].GetComponent<Card>().value != targetCard.value - 1)
+            {
+                return false;
+            }
+
             // Remove the stack from its original pile
             int startIdx = tableauPiles[originalPileIndex].IndexOf(stack[0]);
+            if (!StackMatchesTableauTail(tableauPiles[originalPileIndex], startIdx, stack))
+            {
+                return false;
+            }
+
             tableauPiles[originalPileIndex].RemoveRange(startIdx, stack.Count);
 
             // Add the stack to the new pile
@@ -264,7 +301,8 @@ public class GameManager : MonoBehaviour
             {
                 var sr = stack[i].GetComponent<SpriteRenderer>();
                 sr.sortingOrder = newBaseSortingOrder + i;
-                stack[i].transform.position = new Vector3(stack[i].transform.position.x, stack[i].transform.position.y, targetCard.transform.position.z - (i + 1) * 0.1f);
+                stack[i].transform.position = targetCard.transform.position +
+                    new Vector3(0f, -0.5f * (i + 1), -0.1f * (i + 1));
             }
             // Update the highest sorting order in the GameManager
             highestSortingOrder = newBaseSortingOrder + stack.Count - 1;
@@ -275,7 +313,7 @@ public class GameManager : MonoBehaviour
                 Card cardBelow = tableauPiles[originalPileIndex][tableauPiles[originalPileIndex].Count - 1].GetComponent<Card>();
                 if (!cardBelow.isFaceUp)
                 {
-                    cardBelow.FlipCard(cardBackSprite);
+                    FlipExposedCard(originalPileIndex);
                 }
             }
 
@@ -287,21 +325,101 @@ public class GameManager : MonoBehaviour
 
             if (tableauPiles[targetPileIndex].Count > 0)
                 topCards[targetPileIndex] = tableauPiles[targetPileIndex][tableauPiles[targetPileIndex].Count - 1];
+
+            return true;
         }
+
+        return false;
+    }
+
+    private static bool StackMatchesTableauTail(
+        List<GameObject> tableauPile,
+        int startIndex,
+        List<GameObject> stack)
+    {
+        if (startIndex < 0 || tableauPile.Count - startIndex != stack.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < stack.Count; i++)
+        {
+            if (tableauPile[startIndex + i] != stack[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public List<GameObject> GetStackFromCard(Card selectedCard)
     {
+        if (selectedCard == null || !selectedCard.isFaceUp || selectedCard.IsAnimating)
+        {
+            return new List<GameObject>();
+        }
+
         for (int i = 0; i < tableauPiles.Length; i++)
         {
             int idx = tableauPiles[i].IndexOf(selectedCard.gameObject);
             if (idx != -1)
             {
-                // Return all cards from selectedCard to the top of the pile
-                return tableauPiles[i].GetRange(idx, tableauPiles[i].Count - idx);
+                List<GameObject> stack = tableauPiles[i].GetRange(idx, tableauPiles[i].Count - idx);
+                return IsValidMovableStack(stack) ? stack : new List<GameObject>();
             }
         }
         return new List<GameObject>();
+    }
+
+    public bool IsTopTableauCard(Card card)
+    {
+        if (card == null)
+        {
+            return false;
+        }
+
+        foreach (List<GameObject> pile in tableauPiles)
+        {
+            if (pile.Count > 0 && pile[pile.Count - 1] == card.gameObject)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsValidMovableStack(List<GameObject> stack)
+    {
+        if (stack == null || stack.Count == 0)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < stack.Count; i++)
+        {
+            Card currentCard = stack[i].GetComponent<Card>();
+            if (currentCard == null || !currentCard.isFaceUp || currentCard.IsAnimating)
+            {
+                return false;
+            }
+
+            if (i == 0)
+            {
+                continue;
+            }
+
+            Card previousCard = stack[i - 1].GetComponent<Card>();
+            bool currentIsRed = currentCard.suit == "H" || currentCard.suit == "D";
+            bool previousIsRed = previousCard.suit == "H" || previousCard.suit == "D";
+            if (currentIsRed == previousIsRed || currentCard.value != previousCard.value - 1)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public void RecalculateHighestSortingOrder()
@@ -321,6 +439,11 @@ public class GameManager : MonoBehaviour
 
     public void HandleCardDoubleClick(Card card)
     {
+        if (IsInputLocked || card == null || !card.isFaceUp || card.IsAnimating)
+        {
+            return;
+        }
+
         // 1. Try to move to foundation pile
         if (TryMoveToFoundation(card))
             return;
@@ -421,6 +544,10 @@ public class GameManager : MonoBehaviour
 
         // Get the stack to move (from the selected card to the top)
         List<GameObject> movingStack = tableauPiles[fromPile].GetRange(fromIndex, tableauPiles[fromPile].Count - fromIndex);
+        if (!IsValidMovableStack(movingStack))
+        {
+            return false;
+        }
 
         // Try to move to another tableau pile
         for (int j = 0; j < tableauPiles.Length; j++)
@@ -500,9 +627,16 @@ public class GameManager : MonoBehaviour
             // Flip it only if it's face down
             if (!cardBelowScript.isFaceUp)
             {
-                cardBelowScript.FlipCard(cardBackSprite);
+                StartCoroutine(FlipExposedCardRoutine(cardBelowScript));
             }
         }
+    }
+
+    private IEnumerator FlipExposedCardRoutine(Card card)
+    {
+        AcquireInputLock();
+        yield return card.FlipCardRoutine(cardBackSprite);
+        ReleaseInputLock();
     }
     private void UpdateTopCards()
     {
@@ -520,6 +654,12 @@ public class GameManager : MonoBehaviour
 
     public bool TryMoveToFoundationByDrag(Card draggedCard, int foundationIndex)
     {
+        if (draggedCard == null || !draggedCard.isFaceUp || draggedCard.IsAnimating ||
+            foundationIndex < 0 || foundationIndex >= foundationPiles.Length)
+        {
+            return false;
+        }
+
         // Find the original pile of the dragged card
         int fromPile = -1;
         for (int i = 0; i < tableauPiles.Length; i++)
@@ -530,7 +670,10 @@ public class GameManager : MonoBehaviour
                 break;
             }
         }
-        if (fromPile == -1) return false; // Should not happen, but good practice
+        if (fromPile == -1 || tableauPiles[fromPile][tableauPiles[fromPile].Count - 1] != draggedCard.gameObject)
+        {
+            return false;
+        }
 
         bool isValidMove = false;
 
@@ -573,8 +716,15 @@ public class GameManager : MonoBehaviour
         return false;
     }
     
-    public void TryMoveStackToEmptyTableau(List<GameObject> stack, int targetPileIndex)
+    public bool TryMoveStackToEmptyTableau(List<GameObject> stack, int targetPileIndex)
 {
+    if (!IsValidMovableStack(stack) || stack[0].GetComponent<Card>().value != 13 ||
+        targetPileIndex < 0 || targetPileIndex >= tableauPiles.Length ||
+        tableauPiles[targetPileIndex].Count != 0)
+    {
+        return false;
+    }
+
     // Find the original pile
     int originalPileIndex = -1;
     for (int i = 0; i < tableauPiles.Length; i++)
@@ -585,10 +735,18 @@ public class GameManager : MonoBehaviour
             break;
         }
     }
-    if (originalPileIndex == -1) return;
+    if (originalPileIndex == -1 || originalPileIndex == targetPileIndex)
+    {
+        return false;
+    }
 
     // 1. Update data
     int startIdx = tableauPiles[originalPileIndex].IndexOf(stack[0]);
+    if (!StackMatchesTableauTail(tableauPiles[originalPileIndex], startIdx, stack))
+    {
+        return false;
+    }
+
     tableauPiles[originalPileIndex].RemoveRange(startIdx, stack.Count);
     tableauPiles[targetPileIndex].AddRange(stack);
 
@@ -598,12 +756,13 @@ public class GameManager : MonoBehaviour
     {
         GameObject currentCardObj = stack[k];
         currentCardObj.transform.position = basePos + new Vector3(0, -0.5f * k, -0.1f * k);
-        currentCardObj.GetComponent<SpriteRenderer>().sortingOrder = k; // Base order in a new pile
+        currentCardObj.GetComponent<SpriteRenderer>().sortingOrder = k + 1;
     }
 
     // 3. Update game state
     FlipExposedCard(originalPileIndex);
     UpdateTopCards();
     RecalculateHighestSortingOrder();
+    return true;
 }
 }
