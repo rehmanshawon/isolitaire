@@ -20,7 +20,7 @@
                 {
                     "name": "",
                     "id": "595f5a84-7a89-422b-b7af-03016c5ef447",
-                    "path": "<Mouse>/leftButton",
+                    "path": "<Pointer>/press",
                     "interactions": "",
                     "processors": "",
                     "groups": "",

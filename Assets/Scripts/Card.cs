@@ -17,8 +17,37 @@ public class Card : MonoBehaviour
     private Sprite faceSprite;
     private SpriteRenderer spriteRenderer;
 
+    /// <summary>True when this card is Hearts or Diamonds.</summary>
+    public bool IsRed => suit == "H" || suit == "D";
+
     /// <summary>Prevents the same card from starting overlapping flip animations.</summary>
     public bool IsAnimating { get; private set; }
+
+    /// <summary>Cached SpriteRenderer for fast sorting and sprite updates.</summary>
+    public SpriteRenderer Renderer
+    {
+        get
+        {
+            if (spriteRenderer == null)
+            {
+                spriteRenderer = GetComponent<SpriteRenderer>();
+            }
+            return spriteRenderer;
+        }
+    }
+
+    /// <summary>Gets or sets the card's SpriteRenderer sortingOrder.</summary>
+    public int SortingOrder
+    {
+        get => Renderer != null ? Renderer.sortingOrder : 0;
+        set
+        {
+            if (Renderer != null)
+            {
+                Renderer.sortingOrder = value;
+            }
+        }
+    }
 
     /// <summary>Caches the renderer required to swap between face and back sprites.</summary>
     void Awake()
@@ -32,13 +61,27 @@ public class Card : MonoBehaviour
     /// </summary>
     public void SetCard(int cardValue, string cardSuit, Sprite newFaceSprite, Sprite backSprite)
     {
+        StopAllCoroutines();
+        IsAnimating = false;
         value = cardValue;
         suit = cardSuit;
         faceSprite = newFaceSprite;
-        spriteRenderer.sprite = backSprite;
+        Renderer.sprite = backSprite;
         isFaceUp = false;
         transform.localRotation = Quaternion.identity;
         transform.position = new Vector3(transform.position.x, transform.position.y, 0f);
+    }
+
+    /// <summary>
+    /// Immediately sets the face-up/face-down state without animation (used by Undo and Stock recycle).
+    /// </summary>
+    public void SetFaceUpImmediate(bool faceUp, Sprite backSprite)
+    {
+        StopAllCoroutines();
+        IsAnimating = false;
+        isFaceUp = faceUp;
+        Renderer.sprite = faceUp ? faceSprite : backSprite;
+        transform.localRotation = Quaternion.identity;
     }
 
     /// <summary>

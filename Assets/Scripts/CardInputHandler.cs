@@ -1,23 +1,30 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
 /// <summary>
-/// The sole owner of mouse interaction for cards. It distinguishes click, double-click,
-/// drag, valid drop, and invalid-drop restoration without changing the game model itself.
+/// Owns all pointer and keyboard input for Solitaire:
+/// Stock click/recycle, Waste/Tableau/Foundation drag-and-drop,
+/// double-click and right-click auto-move, drop-target hover highlighting,
+/// smooth bounce-back on invalid drops, and Ctrl/Cmd+Z undo.
 /// </summary>
 public class CardInputHandler : MonoBehaviour
 {
-    private const float DragThresholdPixels = 10f;
-    private const float DoubleClickThreshold = 0.3f;
-    private const float BounceSpeed = 20f;
+    private const float BaseDragThresholdPixels = 10f;
+    private const float DoubleClickThreshold = 0.35f;
+    private const float BounceSpeed = 24f;
     private const int DragSortingOrder = 1000;
+
+    private static readonly Color CardHighlightColor = new Color(0.82f, 1f, 0.86f, 1f);
+    private static readonly Color EmptySlotHighlightColor = new Color(0.65f, 1f, 0.75f, 0.65f);
 
     public GameManager gameManager;
 
     private readonly List<GameObject> draggedStack = new List<GameObject>();
     private readonly List<DragSnapshot> dragSnapshots = new List<DragSnapshot>();
+    private readonly List<RaycastResult> uiRaycastResults = new List<RaycastResult>();
 
     private Camera mainCamera;
     private Card selectedCard;
@@ -26,12 +33,15 @@ public class CardInputHandler : MonoBehaviour
     private Vector2 pointerDownPosition;
     private Vector3 pointerOffsetFromCard;
     private bool pointerIsDown;
+    private bool pointerDownOnStock;
     private bool pointerMovedBeyondThreshold;
     private bool isDragging;
     private bool isBouncing;
     private bool bounceOwnsInputLock;
 
-    /// <summary>Exact visual state captured before a stack is lifted for dragging.</summary>
+    private SpriteRenderer highlightedRenderer;
+    private Color highlightedOriginalColor;
+
     private sealed class DragSnapshot
     {
         public GameObject CardObject;
@@ -41,15 +51,15 @@ public class CardInputHandler : MonoBehaviour
         public Vector3 OffsetFromBase;
     }
 
-    /// <summary>Caches the scene camera used to convert pointer coordinates to board coordinates.</summary>
     void Awake()
     {
         mainCamera = Camera.main;
     }
 
-    /// <summary>Restores an in-flight drag and releases a lock if the handler is disabled mid-animation.</summary>
     void OnDisable()
     {
+        ClearDropHighlight();
+
         if (isDragging || isBouncing)
         {
             RestoreDragSnapshots();
@@ -65,71 +75,180 @@ public class CardInputHandler : MonoBehaviour
     }
 
     /// <summary>
-    /// PlayerInput event entry point. A performed event begins a press and a canceled event resolves release.
+    /// PlayerInput event entry point for primary pointer click/drag.
+    /// Desktop and mobile touch are both handled reliably in Update() via Touchscreen/Mouse.
     /// </summary>
     public void OnClick(InputAction.CallbackContext context)
     {
-        if (context.performed)
-        {
-            BeginPointerInteraction();
-        }
-        else if (context.canceled)
-        {
-            EndPointerInteraction();
-        }
+        // Handled uniformly in Update() for Mouse + Touchscreen WebGL reliability.
     }
 
-    /// <summary>Starts a drag only while the button remains pressed, then follows the pointer each frame.</summary>
     void Update()
     {
-        if (!pointerIsDown || selectedCard == null || isBouncing || Mouse.current == null)
+        if (gameManager == null)
         {
             return;
         }
 
-        // The action's canceled callback owns release handling. This additional check
-        // prevents a stale selection from ever beginning a drag after mouse-up.
-        if (!Mouse.current.leftButton.isPressed)
+        HandleKeyboardShortcuts();
+        HandleRightClick();
+
+        if (!TryGetPrimaryPointer(out Vector2 pointerPos, out bool isPressed, out bool wasPressed, out bool wasReleased))
         {
             return;
         }
 
-        Vector2 currentPointerPosition = Mouse.current.position.ReadValue();
-        if (!pointerMovedBeyondThreshold &&
-            Vector2.Distance(currentPointerPosition, pointerDownPosition) > DragThresholdPixels)
+        if (wasPressed && !pointerIsDown)
         {
-            pointerMovedBeyondThreshold = true;
-            BeginDrag(currentPointerPosition);
+            BeginPointerInteraction(pointerPos);
         }
 
-        if (isDragging)
+        if (pointerIsDown && isPressed && !isBouncing && !pointerDownOnStock && selectedCard != null)
         {
-            UpdateDraggedCardPositions(currentPointerPosition);
+            float dragThreshold = Mathf.Clamp(Screen.width * 0.012f, BaseDragThresholdPixels, 28f);
+            if (!pointerMovedBeyondThreshold &&
+                Vector2.Distance(pointerPos, pointerDownPosition) > dragThreshold)
+            {
+                pointerMovedBeyondThreshold = true;
+                BeginDrag(pointerPos);
+            }
+
+            if (isDragging)
+            {
+                UpdateDraggedCardPositions(pointerPos);
+                UpdateDropHighlight(ScreenToWorldPoint(pointerPos));
+            }
+        }
+
+        if (wasReleased && pointerIsDown)
+        {
+            EndPointerInteraction(pointerPos);
         }
     }
 
-    /// <summary>Captures the topmost eligible face-up card under the pressed pointer.</summary>
-    private void BeginPointerInteraction()
+    private static bool TryGetPrimaryPointer(
+        out Vector2 position,
+        out bool isPressed,
+        out bool wasPressedThisFrame,
+        out bool wasReleasedThisFrame)
     {
-        if (gameManager == null || gameManager.IsInputLocked || isBouncing || Mouse.current == null)
+        if (Touchscreen.current != null)
+        {
+            var touch = Touchscreen.current.primaryTouch;
+            bool touchActive = touch.press.isPressed ||
+                               touch.press.wasPressedThisFrame ||
+                               touch.press.wasReleasedThisFrame;
+            if (touchActive)
+            {
+                position = touch.position.ReadValue();
+                isPressed = touch.press.isPressed;
+                wasPressedThisFrame = touch.press.wasPressedThisFrame;
+                wasReleasedThisFrame = touch.press.wasReleasedThisFrame;
+                return true;
+            }
+        }
+
+        if (Mouse.current != null)
+        {
+            position = Mouse.current.position.ReadValue();
+            isPressed = Mouse.current.leftButton.isPressed;
+            wasPressedThisFrame = Mouse.current.leftButton.wasPressedThisFrame;
+            wasReleasedThisFrame = Mouse.current.leftButton.wasReleasedThisFrame;
+            return true;
+        }
+
+        if (Pointer.current != null)
+        {
+            position = Pointer.current.position.ReadValue();
+            isPressed = Pointer.current.press.isPressed;
+            wasPressedThisFrame = Pointer.current.press.wasPressedThisFrame;
+            wasReleasedThisFrame = Pointer.current.press.wasReleasedThisFrame;
+            return true;
+        }
+
+        position = Vector2.zero;
+        isPressed = false;
+        wasPressedThisFrame = false;
+        wasReleasedThisFrame = false;
+        return false;
+    }
+
+    private void HandleKeyboardShortcuts()
+    {
+        if (Keyboard.current == null || gameManager.IsInputLocked)
         {
             return;
         }
 
-        pointerDownPosition = Mouse.current.position.ReadValue();
-        selectedCard = FindTopmostFaceUpCard(ScreenToWorldPoint(pointerDownPosition));
+        bool modifierHeld = Keyboard.current.leftCtrlKey.isPressed ||
+                            Keyboard.current.rightCtrlKey.isPressed ||
+                            Keyboard.current.leftCommandKey.isPressed ||
+                            Keyboard.current.rightCommandKey.isPressed;
+
+        if (modifierHeld && Keyboard.current.zKey.wasPressedThisFrame)
+        {
+            gameManager.UndoLastMove();
+        }
+    }
+
+    private void HandleRightClick()
+    {
+        if (Mouse.current == null || !Mouse.current.rightButton.wasPressedThisFrame)
+        {
+            return;
+        }
+
+        if (gameManager.IsInputLocked || isDragging || isBouncing ||
+            IsPointerOverUI(Mouse.current.position.ReadValue()))
+        {
+            return;
+        }
+
+        Vector3 worldPos = ScreenToWorldPoint(Mouse.current.position.ReadValue());
+        Card card = FindTopmostFaceUpCard(worldPos);
+        if (card != null)
+        {
+            gameManager.HandleCardRightClick(card);
+        }
+    }
+
+    private void BeginPointerInteraction(Vector2 pointerPos)
+    {
+        if (gameManager == null || gameManager.IsInputLocked || isBouncing)
+        {
+            return;
+        }
+
+        pointerDownPosition = pointerPos;
+        if (IsPointerOverUI(pointerDownPosition))
+        {
+            return;
+        }
+
+        Vector3 worldPos = ScreenToWorldPoint(pointerDownPosition);
+
+        if (IsPointerOnStock(worldPos))
+        {
+            pointerIsDown = true;
+            pointerDownOnStock = true;
+            pointerMovedBeyondThreshold = false;
+            selectedCard = null;
+            return;
+        }
+
+        selectedCard = FindTopmostFaceUpCard(worldPos);
         if (selectedCard == null)
         {
             return;
         }
 
         pointerIsDown = true;
+        pointerDownOnStock = false;
         pointerMovedBeyondThreshold = false;
         isDragging = false;
     }
 
-    /// <summary>Resolves a release as a drop, bounce-back, or click without leaving stale selection state.</summary>
-    private void EndPointerInteraction()
+    private void EndPointerInteraction(Vector2 releasePosition)
     {
         if (!pointerIsDown)
         {
@@ -137,6 +256,17 @@ public class CardInputHandler : MonoBehaviour
         }
 
         pointerIsDown = false;
+        ClearDropHighlight();
+
+        if (pointerDownOnStock)
+        {
+            if (!gameManager.IsInputLocked)
+            {
+                gameManager.OnStockClicked();
+            }
+            ResetInteractionState();
+            return;
+        }
 
         if (selectedCard == null)
         {
@@ -146,9 +276,6 @@ public class CardInputHandler : MonoBehaviour
 
         if (isDragging && draggedStack.Count > 0)
         {
-            Vector2 releasePosition = Mouse.current != null
-                ? Mouse.current.position.ReadValue()
-                : pointerDownPosition;
             bool moveSucceeded = TryResolveDrop(ScreenToWorldPoint(releasePosition));
             if (moveSucceeded)
             {
@@ -170,7 +297,6 @@ public class CardInputHandler : MonoBehaviour
         ResetInteractionState();
     }
 
-    /// <summary>Validates and snapshots the selected tableau tail before raising it above the board.</summary>
     private void BeginDrag(Vector2 pointerPosition)
     {
         if (gameManager.IsInputLocked)
@@ -196,23 +322,22 @@ public class CardInputHandler : MonoBehaviour
         for (int i = 0; i < draggedStack.Count; i++)
         {
             GameObject cardObject = draggedStack[i];
-            SpriteRenderer renderer = cardObject.GetComponent<SpriteRenderer>();
+            SpriteRenderer sr = cardObject.GetComponent<SpriteRenderer>();
             dragSnapshots.Add(new DragSnapshot
             {
                 CardObject = cardObject,
                 Position = cardObject.transform.position,
                 Rotation = cardObject.transform.rotation,
-                SortingOrder = renderer.sortingOrder,
+                SortingOrder = sr.sortingOrder,
                 OffsetFromBase = cardObject.transform.position - basePosition
             });
 
-            renderer.sortingOrder = DragSortingOrder + i;
+            sr.sortingOrder = DragSortingOrder + i;
         }
 
         isDragging = true;
     }
 
-    /// <summary>Keeps the dragged stack's original relative offsets while following the pointer.</summary>
     private void UpdateDraggedCardPositions(Vector2 pointerPosition)
     {
         Vector3 pointerWorldPosition = ScreenToWorldPoint(pointerPosition);
@@ -225,7 +350,6 @@ public class CardInputHandler : MonoBehaviour
         }
     }
 
-    /// <summary>Checks drop targets in Solitaire priority order: foundation, empty tableau, then tableau card.</summary>
     private bool TryResolveDrop(Vector3 pointerWorldPosition)
     {
         Collider2D[] hits = Physics2D.OverlapPointAll(pointerWorldPosition);
@@ -259,7 +383,78 @@ public class CardInputHandler : MonoBehaviour
         return targetCard != null && gameManager.MoveStackToTableau(draggedStack, targetCard);
     }
 
-    /// <summary>Returns the highest rendered valid tableau target among colliders under the pointer.</summary>
+    private void UpdateDropHighlight(Vector3 pointerWorldPosition)
+    {
+        Collider2D[] hits = Physics2D.OverlapPointAll(pointerWorldPosition);
+        SpriteRenderer newTarget = null;
+        Color highlightColor = CardHighlightColor;
+
+        if (draggedStack.Count == 1)
+        {
+            foreach (Collider2D hit in hits)
+            {
+                if (hit.CompareTag("Foundation") &&
+                    TryGetPileIndex(hit.name, out int foundationIndex) &&
+                    gameManager.CanPlaceOnFoundation(selectedCard, foundationIndex))
+                {
+                    newTarget = hit.GetComponent<SpriteRenderer>();
+                    highlightColor = EmptySlotHighlightColor;
+                    break;
+                }
+            }
+        }
+
+        if (newTarget == null)
+        {
+            foreach (Collider2D hit in hits)
+            {
+                if (hit.CompareTag("Tableau") &&
+                    TryGetPileIndex(hit.name, out int tableauIndex) &&
+                    tableauIndex >= 0 && tableauIndex < gameManager.tableauPiles.Length &&
+                    gameManager.tableauPiles[tableauIndex].Count == 0 &&
+                    gameManager.CanPlaceOnTableauColumn(selectedCard, tableauIndex))
+                {
+                    newTarget = hit.GetComponent<SpriteRenderer>();
+                    highlightColor = EmptySlotHighlightColor;
+                    break;
+                }
+            }
+        }
+
+        if (newTarget == null)
+        {
+            Card bestCard = FindBestTableauTarget(hits);
+            if (bestCard != null)
+            {
+                newTarget = bestCard.GetComponent<SpriteRenderer>();
+                highlightColor = CardHighlightColor;
+            }
+        }
+
+        if (newTarget == highlightedRenderer)
+        {
+            return;
+        }
+
+        ClearDropHighlight();
+
+        if (newTarget != null)
+        {
+            highlightedRenderer = newTarget;
+            highlightedOriginalColor = newTarget.color;
+            newTarget.color = highlightColor;
+        }
+    }
+
+    private void ClearDropHighlight()
+    {
+        if (highlightedRenderer != null)
+        {
+            highlightedRenderer.color = highlightedOriginalColor;
+            highlightedRenderer = null;
+        }
+    }
+
     private Card FindBestTableauTarget(Collider2D[] hits)
     {
         Card bestTarget = null;
@@ -275,7 +470,7 @@ public class CardInputHandler : MonoBehaviour
                 continue;
             }
 
-            int sortingOrder = potentialTarget.GetComponent<SpriteRenderer>().sortingOrder;
+            int sortingOrder = potentialTarget.SortingOrder;
             if (sortingOrder > bestSortingOrder)
             {
                 bestSortingOrder = sortingOrder;
@@ -286,7 +481,6 @@ public class CardInputHandler : MonoBehaviour
         return bestTarget;
     }
 
-    /// <summary>Applies the descending, alternating-colour rule for a tableau destination.</summary>
     private static bool CanPlaceOnTableau(Card movingCard, Card targetCard)
     {
         if (!movingCard.isFaceUp || !targetCard.isFaceUp)
@@ -294,12 +488,9 @@ public class CardInputHandler : MonoBehaviour
             return false;
         }
 
-        bool movingCardIsRed = movingCard.suit == "H" || movingCard.suit == "D";
-        bool targetCardIsRed = targetCard.suit == "H" || targetCard.suit == "D";
-        return movingCardIsRed != targetCardIsRed && movingCard.value == targetCard.value - 1;
+        return movingCard.IsRed != targetCard.IsRed && movingCard.value == targetCard.value - 1;
     }
 
-    /// <summary>Turns two quick releases on the same card into one predictable auto-move attempt.</summary>
     private void HandleClickRelease(Card card)
     {
         float currentTime = Time.unscaledTime;
@@ -318,7 +509,6 @@ public class CardInputHandler : MonoBehaviour
         lastClickTime = currentTime;
     }
 
-    /// <summary>Animates an invalid stack back to its exact captured state while input is locked.</summary>
     private IEnumerator BounceBackStackCoroutine()
     {
         isDragging = false;
@@ -333,6 +523,8 @@ public class CardInputHandler : MonoBehaviour
             for (int i = 0; i < dragSnapshots.Count; i++)
             {
                 DragSnapshot snapshot = dragSnapshots[i];
+                if (snapshot.CardObject == null) continue;
+
                 Transform cardTransform = snapshot.CardObject.transform;
                 cardTransform.position = Vector3.MoveTowards(
                     cardTransform.position,
@@ -354,15 +546,11 @@ public class CardInputHandler : MonoBehaviour
         ResetInteractionState();
     }
 
-    /// <summary>Restores every dragged card's original position, rotation, and sorting order.</summary>
     private void RestoreDragSnapshots()
     {
         foreach (DragSnapshot snapshot in dragSnapshots)
         {
-            if (snapshot.CardObject == null)
-            {
-                continue;
-            }
+            if (snapshot.CardObject == null) continue;
 
             snapshot.CardObject.transform.position = snapshot.Position;
             snapshot.CardObject.transform.rotation = snapshot.Rotation;
@@ -370,7 +558,24 @@ public class CardInputHandler : MonoBehaviour
         }
     }
 
-    /// <summary>Chooses the face-up card with the highest sorting order at a board position.</summary>
+    private bool IsPointerOnStock(Vector3 worldPosition)
+    {
+        if (gameManager.stockPileTransform == null)
+        {
+            return false;
+        }
+
+        foreach (Collider2D hit in Physics2D.OverlapPointAll(worldPosition))
+        {
+            if (hit.transform == gameManager.stockPileTransform)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private Card FindTopmostFaceUpCard(Vector3 worldPosition)
     {
         Card topCard = null;
@@ -384,7 +589,7 @@ public class CardInputHandler : MonoBehaviour
                 continue;
             }
 
-            int sortingOrder = card.GetComponent<SpriteRenderer>().sortingOrder;
+            int sortingOrder = card.SortingOrder;
             if (sortingOrder > topSortingOrder)
             {
                 topSortingOrder = sortingOrder;
@@ -395,9 +600,26 @@ public class CardInputHandler : MonoBehaviour
         return topCard;
     }
 
-    /// <summary>Maps screen pixels to the board's z=0 plane.</summary>
+    private bool IsPointerOverUI(Vector2 screenPosition)
+    {
+        if (EventSystem.current == null)
+        {
+            return false;
+        }
+
+        PointerEventData eventData = new PointerEventData(EventSystem.current)
+        {
+            position = screenPosition
+        };
+
+        uiRaycastResults.Clear();
+        EventSystem.current.RaycastAll(eventData, uiRaycastResults);
+        return uiRaycastResults.Count > 0;
+    }
+
     private Vector3 ScreenToWorldPoint(Vector2 screenPosition)
     {
+        if (mainCamera == null) mainCamera = Camera.main;
         float distanceFromCamera = -mainCamera.transform.position.z;
         Vector3 worldPosition = mainCamera.ScreenToWorldPoint(
             new Vector3(screenPosition.x, screenPosition.y, distanceFromCamera));
@@ -405,7 +627,6 @@ public class CardInputHandler : MonoBehaviour
         return worldPosition;
     }
 
-    /// <summary>Reads the numeric suffix from names such as TableauPile_3 or FoundationPile_1.</summary>
     private static bool TryGetPileIndex(string objectName, out int pileIndex)
     {
         pileIndex = -1;
@@ -414,17 +635,17 @@ public class CardInputHandler : MonoBehaviour
                int.TryParse(objectName.Substring(separatorIndex + 1), out pileIndex);
     }
 
-    /// <summary>Clears temporary pointer state after an auto-move or other externally completed move.</summary>
     public void ClearSelection()
     {
+        ClearDropHighlight();
         ResetInteractionState();
     }
 
-    /// <summary>Returns the handler to an idle state without altering the card model.</summary>
     private void ResetInteractionState()
     {
         selectedCard = null;
         pointerIsDown = false;
+        pointerDownOnStock = false;
         pointerMovedBeyondThreshold = false;
         isDragging = false;
         isBouncing = false;
